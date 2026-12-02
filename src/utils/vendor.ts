@@ -1,7 +1,7 @@
 import { Record } from './github/github.dto';
 
-// Matches _{vendor}.{subdomain} pattern (e.g., _vercel.myapp, _discord.myapp)
-const VENDOR_PATTERN = /^_([a-z0-9]+)\.[a-z0-9][a-z0-9.-]*$/i;
+// Matches _{vendor}.{subdomain} (e.g., _vercel.myapp, _dmarc.myapp, _railway-verify.myapp)
+const VENDOR_PATTERN = /^_([a-z0-9]+(?:-[a-z0-9]+)*)\.[a-z0-9][a-z0-9.-]*$/i;
 
 export const isVendorSubdomain = (name: string): boolean => {
   return VENDOR_PATTERN.test(name);
@@ -16,7 +16,7 @@ export const getBaseSubdomain = (name: string): string | null => {
   if (!isVendorSubdomain(name)) {
     return null;
   }
-  return name.replace(/^_[a-z0-9]+\./i, '').toLowerCase();
+  return name.replace(/^_[a-z0-9-]+\./i, '').toLowerCase();
 };
 
 export const validateVendorRecords = (
