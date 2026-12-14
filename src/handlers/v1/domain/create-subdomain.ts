@@ -8,7 +8,7 @@ import { Github } from '@/utils/github/github';
 import { GithubSubDomain, Record, recordSchema } from '@/utils/github/github.dto';
 import { User, users } from '@drizzle/schema/users';
 import { z } from 'zod';
-import { blackListedSubdomainRegexes, blackListedSubdomains } from '@/utils/blacklist';
+import { blackListedSubdomainRegexes, isReservedSubdomain } from '@/utils/blacklist';
 
 interface CreateSubdomainRequest {
   subdomainName: string;
@@ -59,7 +59,7 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
   }
 
   if (
-    blackListedSubdomains.includes(subdomainName) ||
+    isReservedSubdomain(subdomainName) ||
     blackListedSubdomainRegexes.some((regex) => regex.test(subdomainName))
   ) {
     throw new AppError(

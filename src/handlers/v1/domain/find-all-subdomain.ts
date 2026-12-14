@@ -8,12 +8,12 @@ import type { Subdomain } from '@drizzle/schema/domain';
 import { z } from 'zod';
 import { Record } from '@/utils/github/github.dto';
 
+// Public route: the owner's internal id is deliberately left out.
 interface SubdomainResponse {
   subdomainId: string;
   subdomainName: string;
   description: string;
   record: Record;
-  ownerId: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -48,7 +48,6 @@ export const handleFindAllSubdomain = async (c: Context<AppType>): Promise<Respo
       subdomainName: subdomain.name,
       description: subdomain.description,
       record: JSON.parse(subdomain.record),
-      ownerId: subdomain.ownerId,
       createdAt: subdomain.createdAt,
       updatedAt: subdomain.updatedAt,
     }));

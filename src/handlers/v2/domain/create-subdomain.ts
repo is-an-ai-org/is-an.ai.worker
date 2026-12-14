@@ -55,10 +55,20 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
     throw new AppError(400, ErrorCode.SUBDOMAIN_ALREADY_EXISTS, 'Subdomain already exists');
   }
 
-  const { isValid, error } = validateSubdomainName(subdomainName);
+  const { isValid, error, isVendor } = validateSubdomainName(subdomainName);
 
   if (!isValid && error) {
     throw new AppError(400, ErrorCode.INVALID_SUBDOMAIN_NAME, error);
+  }
+
+  // This handler does not check that the caller owns the base subdomain, so a
+  // vendor record created here could be attached to someone else's name.
+  if (isVendor) {
+    throw new AppError(
+      400,
+      ErrorCode.INVALID_SUBDOMAIN_NAME,
+      'Vendor verification subdomains must be created with POST /v3/domain'
+    );
   }
 
   const userDomains = await db

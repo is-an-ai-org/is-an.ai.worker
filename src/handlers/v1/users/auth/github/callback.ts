@@ -5,7 +5,8 @@ import { users } from '@drizzle/schema/users';
 import { eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { AppType } from '@/binding';
-import { getCookie, setCookie } from 'hono/cookie';
+import { deleteCookie, getCookie } from 'hono/cookie';
+import { OAUTH_COOKIE_PATH, OAUTH_STATE_COOKIE } from './login';
 
 // GitHub API 응답 타입
 interface GitHubUserResponse {
@@ -19,6 +20,10 @@ interface GitHubTokenResponse {
   access_token: string;
   token_type: string;
   scope: string;
+}
+
+function clearOAuthCookie(c: Context<AppType>): void {
+  deleteCookie(c, OAUTH_STATE_COOKIE, { path: OAUTH_COOKIE_PATH, secure: true });
 }
 
 const GITHUB_API_URL = 'https://api.github.com';
@@ -81,17 +86,23 @@ export async function handleGitHubCallback(c: Context<AppType>): Promise<Respons
   try {
     const code = c.req.query('code');
     const state = c.req.query('state');
+    const cookieState = getCookie(c, OAUTH_STATE_COOKIE);
+    clearOAuthCookie(c);
+
+    if (!code || !state || !cookieState || cookieState !== state) {
+      throw new AppError(400, ErrorCode.INVALID_STATE, 'Invalid state parameter');
+    }
+
     // Cache에서 state 정보 가져오기
     const storedData = await c.env.AUTH_STORE.get(`oauth_state:${state}`);
     if (!storedData) {
       throw new AppError(400, ErrorCode.INVALID_STATE, 'Invalid state parameter');
     }
 
-    const { clientType } = JSON.parse(storedData);
-
-    if (!code || !state) {
-      throw new AppError(400, ErrorCode.INVALID_STATE, 'Invalid state parameter');
-    }
+    const { clientType, nonce } = JSON.parse(storedData) as {
+      clientType?: string;
+      nonce?: string;
+    };
 
     // 사용 후 Cache에서 삭제
     await c.env.AUTH_STORE.delete(`oauth_state:${state}`);
@@ -147,20 +158,6 @@ export async function handleGitHubCallback(c: Context<AppType>): Promise<Respons
       jwtExpiresIn
     );
 
-    // 5. Clear state and client-type cookies
-    setCookie(c, 'github_oauth_state', '', {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'Lax',
-      maxAge: 0,
-    });
-    setCookie(c, 'github_client_type', '', {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'Lax',
-      maxAge: 0,
-    });
-
     const userData = {
       id: userId,
       name: userName,
@@ -171,9 +168,13 @@ export async function handleGitHubCallback(c: Context<AppType>): Promise<Respons
     }
 
     // client-type이 없거나 다른 값인 경우 기본 리다이렉트 (웹 클라이언트)
-    return c.redirect(
-      `${c.env.FRONTEND_URL}/auth/callback?token=${token}&user=${encodeURIComponent(JSON.stringify(userData))}`
-    );
+    // Hand the token over in the fragment, not the query: a fragment is never
+    // sent to a server, so the token stays out of access logs and Referer.
+    const fragment = new URLSearchParams({ token, user: JSON.stringify(userData) });
+    if (nonce) {
+      fragment.set('nonce', nonce);
+    }
+    return c.redirect(`${c.env.FRONTEND_URL}/auth/callback#${fragment.toString()}`);
   } catch (error) {
     console.error('GitHub callback error:', error);
     if (error instanceof AppError) {
