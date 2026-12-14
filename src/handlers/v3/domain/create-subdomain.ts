@@ -5,6 +5,11 @@ import { nanoid } from 'nanoid';
 import { AppError, ErrorCode } from '@utils/error';
 import { eq, sql } from 'drizzle-orm';
 import { Github } from '@/utils/github/github';
+import {
+  MAX_VENDOR_RECORDS_PER_SUBDOMAIN,
+  deleteVendorRecordsOf,
+  findVendorRecordsOf,
+} from '@/utils/vendor-records';
 import { GithubSubDomain, Record, recordSchema } from '@/utils/github/github.dto';
 import { z } from 'zod';
 import { validateSubdomainName } from '@/utils/subdomain';
@@ -93,6 +98,15 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
         `You don't have permission to create vendor verification for '${validationResult.baseSubdomain}'.`
       );
     }
+
+    const vendorRecords = await findVendorRecordsOf(db, validationResult.baseSubdomain);
+    if (vendorRecords.length >= MAX_VENDOR_RECORDS_PER_SUBDOMAIN) {
+      throw new AppError(
+        400,
+        ErrorCode.MAX_SUBDOMAIN_REACHED,
+        `'${validationResult.baseSubdomain}' has reached the maximum number of vendor records (${MAX_VENDOR_RECORDS_PER_SUBDOMAIN})`
+      );
+    }
   }
 
   const userDomains = await db
@@ -121,6 +135,11 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
     },
     record: record,
   };
+
+  if (!validationResult.isVendor) {
+    // Vendor records left under this name by a previous owner must not carry over.
+    await deleteVendorRecordsOf(db, subdomainName, githubToken);
+  }
 
   await Github.createDomainDeterminationContent(subdomainName, subDomain, githubToken);
 

@@ -6,6 +6,7 @@ import { AppError, ErrorCode } from '@utils/error';
 import { sql } from 'drizzle-orm';
 import { validateSubdomainName } from '@/utils/subdomain';
 import { Github } from '@/utils/github/github';
+import { deleteVendorRecordsOf } from '@/utils/vendor-records';
 import { GithubSubDomain, Record as DNSRecord } from '@/utils/github/github.dto';
 import type { R2Bucket } from '@cloudflare/workers-types';
 
@@ -179,6 +180,9 @@ async function deployHosting(c: Context<AppType>, isUpdate: boolean): Promise<Re
       },
       record: cnameRecord,
     };
+
+    // Vendor records left under this name by a previous owner must not carry over.
+    await deleteVendorRecordsOf(db, name, githubToken);
 
     await Github.createDomainDeterminationContent(name, subDomain, githubToken);
 

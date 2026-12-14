@@ -4,6 +4,7 @@ import { subdomains } from '@drizzle/schema/domain';
 import { AppError, ErrorCode } from '@utils/error';
 import { eq, sql } from 'drizzle-orm';
 import { Github } from '@/utils/github/github';
+import { deleteVendorRecordsOf } from '@/utils/vendor-records';
 import type { R2Bucket } from '@cloudflare/workers-types';
 
 async function deleteR2Prefix(bucket: R2Bucket, prefix: string): Promise<void> {
@@ -50,6 +51,8 @@ export async function handleDeleteHosting(c: Context<AppType>): Promise<Response
     c.env.GITHUB_APP_CLIENT_ID,
     c.env.GITHUB_APP_INSTALLATION_ID
   );
+
+  await deleteVendorRecordsOf(db, existingSubdomain.name, githubToken);
 
   const githubContent = await Github.getDomainDeterminationContent(name, githubToken);
   if (githubContent) {

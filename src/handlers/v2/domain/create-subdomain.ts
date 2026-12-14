@@ -5,6 +5,7 @@ import { nanoid } from 'nanoid';
 import { AppError, ErrorCode } from '@utils/error';
 import { eq, sql } from 'drizzle-orm';
 import { Github } from '@/utils/github/github';
+import { deleteVendorRecordsOf } from '@/utils/vendor-records';
 import { GithubSubDomain, Record, recordSchema } from '@/utils/github/github.dto';
 import { z } from 'zod';
 import { validateSubdomainName } from '@/utils/subdomain';
@@ -93,6 +94,9 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
     },
     record: record,
   };
+
+  // Vendor records left under this name by a previous owner must not carry over.
+  await deleteVendorRecordsOf(db, subdomainName, githubToken);
 
   await Github.createDomainDeterminationContent(subdomainName, subDomain, githubToken);
 
