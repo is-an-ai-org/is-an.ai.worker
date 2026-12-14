@@ -7,6 +7,7 @@ import { buildSync } from 'esbuild';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import { S3Client } from '@aws-sdk/client-s3';
 
 function event(path, method = 'GET', body, headers = {}) {
   const url = new URL(path, 'https://api.is-an.ai');
@@ -80,6 +81,7 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
       }),
     };
   });
+  const authStates = new Map();
   const domains = new Map([
     [
       'existing-site',
@@ -98,8 +100,20 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
     const input = command.input;
     if (command.constructor.name === 'PutCommand') {
       if (input.TableName === 'test-domains') domains.set(input.Item.name, input.Item);
-      else assert.equal(input.TableName, 'test-state');
+      else {
+        assert.equal(input.TableName, 'test-state');
+        authStates.set(input.Item.stateKey, input.Item);
+      }
       return {};
+    }
+    if (command.constructor.name === 'DeleteCommand') {
+      if (input.TableName === 'test-domains') {
+        for (const [name, item] of domains) if (item.id === input.Key.id) domains.delete(name);
+      } else authStates.delete(input.Key.stateKey);
+      return {};
+    }
+    if (command.constructor.name === 'GetCommand' && input.TableName === 'test-state') {
+      return { Item: authStates.get(input.Key.stateKey) };
     }
     if (command.constructor.name === 'GetCommand') {
       assert.equal(input.TableName, 'test-users');
@@ -137,6 +151,27 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
     return { Items: allDomains };
   });
   const githubWrites = [];
+  const githubDeletes = [];
+  // Record files that exist in the records repo but not in the database.
+  const repoOnly = new Set();
+  const siteObjects = new Set();
+  const originalS3Send = S3Client.prototype.send;
+  t.mock.method(S3Client.prototype, 'send', async function (command) {
+    const input = command.input;
+    if (command.constructor.name === 'ListObjectsV2Command') {
+      return {
+        Contents: [...siteObjects]
+          .filter((key) => key.startsWith(input.Prefix))
+          .map((Key) => ({ Key, Size: 1 })),
+        IsTruncated: false,
+      };
+    }
+    if (command.constructor.name === 'DeleteObjectCommand') {
+      siteObjects.delete(input.Key);
+      return {};
+    }
+    return originalS3Send.call(this, command);
+  });
   t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
     const target = new URL(url);
     assert.equal(target.hostname, 'api.github.com');
@@ -144,6 +179,25 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
       return Response.json({ token: 'test-github-token' });
     }
     assert.ok(target.pathname.startsWith('/repos/test-aws-org/is-an.ai/'));
+    const recordFile = target.pathname.match(/\/contents\/records\/(.+)\.json$/);
+    if (recordFile && (options.method ?? 'GET') === 'GET') {
+      const name = decodeURIComponent(recordFile[1]);
+      if (!domains.has(name) && !repoOnly.has(name)) {
+        return Response.json({ message: 'Not Found' }, { status: 404 });
+      }
+      const body = { description: '', owner: { email: 'x@noreply.com' }, record: [] };
+      return Response.json({
+        content: Buffer.from(JSON.stringify(body)).toString('base64'),
+        encoding: 'base64',
+        sha: `sha-${name}`,
+      });
+    }
+    if (recordFile && options.method === 'DELETE') {
+      const name = decodeURIComponent(recordFile[1]);
+      githubDeletes.push(name);
+      repoOnly.delete(name);
+      return Response.json({});
+    }
     if (options.method === 'PUT') {
       githubWrites.push(JSON.parse(options.body));
       return Response.json({});
@@ -250,6 +304,157 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
   assert.equal(record.record[0].value, 'd2t4ubtfjuejkc.cloudfront.net');
   assert.ok(domains.has('new-site'));
   assert.equal(secretReads, 1);
+
+  await t.test('OAuth callbacks only complete in the browser that started them', async () => {
+    const login = await handler(
+      event('/v1/user/auth/github?nonce=abcdefghijklmnopqrstuvwxyz012345'),
+      {}
+    );
+    const cookie = login.cookies?.find((value) => value.startsWith('github_oauth_state='));
+    assert.ok(cookie, JSON.stringify(login));
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /Path=\/v1\/user\/auth\/github/);
+    const state = new URL(login.headers.location).searchParams.get('state');
+    assert.equal(cookie.split(';')[0], `github_oauth_state=${state}`);
+
+    for (const cookieHeader of [undefined, 'github_oauth_state=someone-else']) {
+      const callback = await handler(
+        event(
+          `/v1/user/auth/github/callback?code=x&state=${state}`,
+          'GET',
+          undefined,
+          cookieHeader ? { cookie: cookieHeader } : {}
+        ),
+        {}
+      );
+      assert.equal(callback.statusCode, 302);
+      const location = decodeURIComponent(callback.headers.location);
+      assert.match(location, /\/auth\/callback\?error=.*40302/);
+      assert.doesNotMatch(location, /token=/);
+    }
+  });
+
+  await t.test('reserved names follow reserved.json', async () => {
+    for (const [name, available] of [
+      ['admin', false],
+      ['x.admin', false],
+      ['support', false],
+      ['callback', true],
+    ]) {
+      const result = await handler(event(`/v2/domain/available/${name}`), {});
+      assert.equal(JSON.parse(result.body).available, available, name);
+    }
+    const confirm = await handler(
+      event('/v3/hosting/admin/confirm', 'POST', { files: [] }, headers),
+      {}
+    );
+    assert.equal(confirm.statusCode, 400, confirm.body);
+  });
+
+  await t.test('names still published in the records repo are not handed out', async () => {
+    repoOnly.add('dangling-site');
+    const writesBefore = githubWrites.length;
+    for (const step of ['prepare', 'confirm']) {
+      const result = await handler(
+        event(`/v3/hosting/dangling-site/${step}`, 'POST', { files }, headers),
+        {}
+      );
+      assert.equal(result.statusCode, 409, `${step}: ${result.body}`);
+      assert.doesNotMatch(result.body, /uploadUrls/);
+    }
+    const created = await handler(
+      event(
+        '/v3/domain',
+        'POST',
+        {
+          subdomainName: 'dangling-site',
+          description: '',
+          record: [{ type: 'A', value: '203.0.113.1' }],
+        },
+        headers
+      ),
+      {}
+    );
+    assert.equal(created.statusCode, 409, created.body);
+    assert.equal(githubWrites.length, writesBefore);
+    repoOnly.delete('dangling-site');
+  });
+
+  await t.test('deleting a base removes its vendor records and site files', async () => {
+    domains.set('_acme-challenge.new-site', {
+      id: 'acme',
+      name: '_acme-challenge.new-site',
+      ownerId: 'test-user',
+      record: '[]',
+    });
+    siteObjects.add('sites/new-site/index.html');
+    const deleted = await handler(event('/v3/domain/new-site', 'DELETE', undefined, headers), {});
+    assert.equal(deleted.statusCode, 200, deleted.body);
+    assert.deepEqual(githubDeletes.slice(-2), ['_acme-challenge.new-site', 'new-site']);
+    assert.ok(!domains.has('_acme-challenge.new-site'));
+    assert.ok(!domains.has('new-site'));
+    assert.equal(siteObjects.size, 0);
+    // Later tests count new-site toward test-user's quota.
+    domains.set('new-site', {
+      id: 'new-site',
+      name: 'new-site',
+      ownerId: 'test-user',
+      record: '[]',
+    });
+  });
+
+  await t.test('vendor records are capped per base and orphans can be cleaned up', async () => {
+    for (let i = 0; i < 10; i++) {
+      const name = `_v${i}.existing-site`;
+      domains.set(name, { id: `v${i}`, name, ownerId: 'test-user', record: '[]' });
+    }
+    domains.delete('_vercel.existing-site');
+    const capped = await handler(
+      event(
+        '/v3/domain',
+        'POST',
+        {
+          subdomainName: '_extra.existing-site',
+          description: '',
+          record: [{ type: 'TXT', value: 'x' }],
+        },
+        headers
+      ),
+      {}
+    );
+    assert.equal(capped.statusCode, 400, capped.body);
+    assert.match(capped.body, /maximum number of vendor records \(10\)/);
+    for (let i = 0; i < 10; i++) domains.delete(`_v${i}.existing-site`);
+
+    domains.set('_gh.gone', { id: 'orphan', name: '_gh.gone', ownerId: 'test-user', record: '[]' });
+    const admin = { 'x-admin-key': 'test-admin' };
+    const dryRun = await handler(
+      event('/admin/cleanup-orphan-vendors', 'POST', undefined, admin),
+      {}
+    );
+    assert.deepEqual(JSON.parse(dryRun.body), {
+      applied: false,
+      orphans: [{ name: '_gh.gone', ownerId: 'test-user' }],
+    });
+    assert.ok(domains.has('_gh.gone'));
+    const applied = await handler(
+      event('/admin/cleanup-orphan-vendors?apply=1', 'POST', undefined, admin),
+      {}
+    );
+    assert.deepEqual(JSON.parse(applied.body), { applied: true, deleted: ['_gh.gone'] });
+    assert.ok(!domains.has('_gh.gone'));
+  });
+
+  await t.test('server errors do not echo upstream messages', async () => {
+    const failing = t.mock.method(globalThis, 'fetch', async () => {
+      return Response.json({ message: 'Bad credentials' }, { status: 401 });
+    });
+    const result = await handler(event('/v1/domain'), {});
+    failing.mock.restore();
+    assert.equal(result.statusCode, 500);
+    assert.doesNotMatch(result.body, /credentials|GitHub/);
+    assert.match(result.body, /Internal server error/);
+  });
 
   await t.test(
     'the admin tier API changes quota enforcement for the targeted account',

@@ -3,9 +3,11 @@ import { AppType } from '@/binding';
 import { nanoid } from 'nanoid';
 import { AppError, ErrorCode } from '@utils/error';
 import { Github } from '@/utils/github/github';
+import { getGithubAppToken } from '@/utils/github/app-token';
 import { GithubSubDomain, Record, recordArraySchema } from '@/utils/github/github.dto';
 import { z } from 'zod';
-import { blackListedSubdomainRegexes, blackListedSubdomains } from '@/utils/blacklist';
+import { blackListedSubdomainRegexes, isReservedSubdomain } from '@/utils/blacklist';
+import { prepareNameForNewOwner } from '@/utils/subdomain-lifecycle';
 import { assertSubdomainLimit } from '@/utils/subdomain-limit';
 
 interface CreateSubdomainRequest {
@@ -38,7 +40,7 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
   const db = c.get('db');
   const user = c.get('user');
 
-  const githubToken = c.env.GITHUB_PAT;
+  const githubToken = await getGithubAppToken(c.env);
 
   if (!user) {
     throw new AppError(401, ErrorCode.UNAUTHORIZED, 'Authentication required');
@@ -51,7 +53,7 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
   }
 
   if (
-    blackListedSubdomains.includes(subdomainName) ||
+    isReservedSubdomain(subdomainName) ||
     blackListedSubdomainRegexes.some((regex) => regex.test(subdomainName))
   ) {
     throw new AppError(
@@ -73,6 +75,8 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
     },
     record: record,
   };
+
+  await prepareNameForNewOwner(db, c.get('storage'), subdomainName, githubToken);
 
   await Github.createDomainDeterminationContent(subdomainName, subDomain, githubToken);
 

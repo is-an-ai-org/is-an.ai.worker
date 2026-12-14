@@ -2,6 +2,7 @@ import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { AppError, ErrorCode } from '@utils/error';
 import { Github } from '@/utils/github/github';
+import { deleteSiteFiles, deleteVendorRecordsOf } from '@/utils/subdomain-lifecycle';
 
 export const handleDeleteSubdomain = async (c: Context<AppType>): Promise<Response> => {
   const subdomainName = c.req.param('subdomainName');
@@ -41,6 +42,11 @@ export const handleDeleteSubdomain = async (c: Context<AppType>): Promise<Respon
       'Subdomain configuration not found in GitHub'
     );
   }
+
+  // Remove what hangs off the name first: if a step fails the base still
+  // exists and the user can retry, instead of leaving orphans behind.
+  await deleteVendorRecordsOf(db, existingSubdomain.name, githubToken);
+  await deleteSiteFiles(c.get('storage'), existingSubdomain.name);
 
   await Github.deleteDomainDeterminationContent(subdomainName, githubToken, githubContent.sha);
 

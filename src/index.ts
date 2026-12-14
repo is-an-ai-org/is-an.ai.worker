@@ -8,6 +8,8 @@ import { initMiddleware } from './middlewares/init';
 import { v2 } from './routes/v2';
 import { v3 } from './routes/v3';
 import { admin } from './routes/admin';
+import { HTTPException } from 'hono/http-exception';
+import { ErrorCode, isAppError } from './utils/error';
 
 const app = new Hono<AppType>();
 
@@ -21,6 +23,19 @@ app.use(
   })
 );
 app.use('*', initMiddleware);
+
+// Client errors keep their message. Server errors keep only the error code:
+// their messages carry upstream details (for example GitHub's "401 - Bad
+// credentials"), which belong in the logs, not in responses.
+app.onError((err, c) => {
+  if (err instanceof HTTPException && err.status < 500) {
+    return err.getResponse();
+  }
+  console.error(err);
+  const status = err instanceof HTTPException ? err.status : 500;
+  const code = isAppError(err) ? err.errorCode : ErrorCode.INTERNAL_SERVER_ERROR;
+  return c.text(`[${code}] : Internal server error`, status);
+});
 
 // Routes
 app.get('/', (c) => c.json({ message: 'Welcome to is-an-ai-worker API' }));
