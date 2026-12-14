@@ -2,6 +2,7 @@ import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { AppError, ErrorCode } from '@utils/error';
 import { Github } from '@/utils/github/github';
+import { getGithubAppToken } from '@/utils/github/app-token';
 import { GithubSubDomain, Record } from '@/utils/github/github.dto';
 import { z } from 'zod';
 import { recordArraySchema } from '@/utils/github/github.dto';
@@ -31,7 +32,7 @@ export const handleUpdateSubdomain = async (c: Context<AppType>): Promise<Respon
 
   const db = c.get('db');
   const user = c.get('user');
-  const githubToken = c.env.GITHUB_PAT;
+  const githubToken = await getGithubAppToken(c.env);
 
   if (!user) {
     throw new AppError(401, ErrorCode.UNAUTHORIZED, 'Authentication required');

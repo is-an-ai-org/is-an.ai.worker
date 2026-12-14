@@ -3,6 +3,8 @@ import { AppType } from '@/binding';
 import { nanoid } from 'nanoid';
 import { AppError, ErrorCode } from '@utils/error';
 import { Github } from '@/utils/github/github';
+import { getGithubAppToken } from '@/utils/github/app-token';
+import { prepareNameForNewOwner } from '@/utils/subdomain-lifecycle';
 import { GithubSubDomain, Record, recordArraySchema } from '@/utils/github/github.dto';
 import { z } from 'zod';
 import { validateSubdomainName } from '@/utils/subdomain';
@@ -35,7 +37,7 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
   const db = c.get('db');
   const user = c.get('user');
 
-  const githubToken = c.env.GITHUB_PAT;
+  const githubToken = await getGithubAppToken(c.env);
 
   if (!user) {
     throw new AppError(401, ErrorCode.UNAUTHORIZED, 'Authentication required');
@@ -47,10 +49,20 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
     throw new AppError(400, ErrorCode.SUBDOMAIN_ALREADY_EXISTS, 'Subdomain already exists');
   }
 
-  const { isValid, error } = validateSubdomainName(subdomainName);
+  const { isValid, error, isVendor } = validateSubdomainName(subdomainName);
 
   if (!isValid && error) {
     throw new AppError(400, ErrorCode.INVALID_SUBDOMAIN_NAME, error);
+  }
+
+  // This handler does not check that the caller owns the base subdomain, so a
+  // vendor record created here could be attached to someone else's name.
+  if (isVendor) {
+    throw new AppError(
+      400,
+      ErrorCode.INVALID_SUBDOMAIN_NAME,
+      'Vendor verification subdomains must be created with POST /v3/domain'
+    );
   }
 
   const userDomains = await db.findSubdomainsByOwner(user.userId);
@@ -65,6 +77,8 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
     },
     record: record,
   };
+
+  await prepareNameForNewOwner(db, c.get('storage'), subdomainName, githubToken);
 
   await Github.createDomainDeterminationContent(subdomainName, subDomain, githubToken);
 

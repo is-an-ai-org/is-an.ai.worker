@@ -3,6 +3,8 @@ import { AppType } from '@/binding';
 import { AppError, ErrorCode } from '@utils/error';
 import { validateSubdomainName } from '@/utils/subdomain';
 import { assertSubdomainLimit } from '@/utils/subdomain-limit';
+import { getGithubAppToken } from '@/utils/github/app-token';
+import { prepareNameForNewOwner } from '@/utils/subdomain-lifecycle';
 
 const MAX_FILE_COUNT = 1000;
 const MAX_TOTAL_SIZE = 50 * 1024 * 1024; // 50MB
@@ -84,10 +86,22 @@ export async function handlePrepareHosting(c: Context<AppType>): Promise<Respons
     if (!validationResult.isValid && validationResult.error) {
       throw new AppError(400, ErrorCode.INVALID_SUBDOMAIN_NAME, validationResult.error);
     }
+    if (validationResult.isVendor) {
+      throw new AppError(
+        400,
+        ErrorCode.INVALID_SUBDOMAIN_NAME,
+        'Vendor verification subdomains cannot host sites'
+      );
+    }
 
     const userDomains = await db.findSubdomainsByOwner(user.userId);
     const regularDomains = userDomains.filter((d) => !d.name.startsWith('_'));
     await assertSubdomainLimit(db, user.userId, regularDomains.length);
+
+    // No upload URL for a name the records repo still publishes: its DNS
+    // already points at the hosting edge, so uploaded files would be served on
+    // a name this user never registered. Files left by a previous owner go too.
+    await prepareNameForNewOwner(db, c.get('storage'), name, await getGithubAppToken(c.env));
   }
 
   const storage = c.get('storage');

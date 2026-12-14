@@ -3,6 +3,11 @@ import { AppType } from '@/binding';
 import { nanoid } from 'nanoid';
 import { AppError, ErrorCode } from '@utils/error';
 import { Github } from '@/utils/github/github';
+import {
+  MAX_VENDOR_RECORDS_PER_SUBDOMAIN,
+  findVendorRecordsOf,
+  prepareNameForNewOwner,
+} from '@/utils/subdomain-lifecycle';
 import { GithubSubDomain, Record, recordArraySchema } from '@/utils/github/github.dto';
 import { z } from 'zod';
 import { validateSubdomainName } from '@/utils/subdomain';
@@ -82,6 +87,15 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
         `You don't have permission to create vendor verification for '${validationResult.baseSubdomain}'.`
       );
     }
+
+    const vendorRecords = await findVendorRecordsOf(db, validationResult.baseSubdomain);
+    if (vendorRecords.length >= MAX_VENDOR_RECORDS_PER_SUBDOMAIN) {
+      throw new AppError(
+        400,
+        ErrorCode.MAX_SUBDOMAIN_REACHED,
+        `'${validationResult.baseSubdomain}' has reached the maximum number of vendor records (${MAX_VENDOR_RECORDS_PER_SUBDOMAIN})`
+      );
+    }
   }
 
   if (!validationResult.isVendor) {
@@ -102,6 +116,10 @@ export async function handleCreateSubdomain(c: Context<AppType>): Promise<Respon
     },
     record: record,
   };
+
+  if (!validationResult.isVendor) {
+    await prepareNameForNewOwner(db, c.get('storage'), subdomainName, githubToken);
+  }
 
   await Github.createDomainDeterminationContent(subdomainName, subDomain, githubToken);
 

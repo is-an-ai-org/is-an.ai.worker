@@ -2,6 +2,7 @@ import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { AppError, ErrorCode } from '@utils/error';
 import { Github } from '@/utils/github/github';
+import { getGithubAppToken } from '@/utils/github/app-token';
 import { Record } from '@/utils/github/github.dto';
 
 interface SubdomainResponse {
@@ -17,7 +18,7 @@ interface SubdomainResponse {
 export const handleFindByIdSubdomain = async (c: Context<AppType>): Promise<Response> => {
   const subdomainId = c.req.param('id');
   const db = c.get('db');
-  const githubToken = c.env.GITHUB_PAT;
+  const githubToken = await getGithubAppToken(c.env);
 
   // query subdomain by id
   const subdomain = await db.findSubdomainById(subdomainId);

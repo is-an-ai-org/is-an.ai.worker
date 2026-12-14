@@ -2,18 +2,7 @@ import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { AppError, ErrorCode } from '@utils/error';
 import { Github } from '@/utils/github/github';
-import type { IObjectStorage } from '@/adapters/types';
-
-async function deleteStoragePrefix(storage: IObjectStorage, prefix: string): Promise<void> {
-  let cursor: string | undefined;
-  do {
-    const listed = await storage.list({ prefix, cursor });
-    if (listed.objects.length > 0) {
-      await Promise.all(listed.objects.map((obj) => storage.delete(obj.key)));
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-}
+import { deleteSiteFiles, deleteVendorRecordsOf } from '@/utils/subdomain-lifecycle';
 
 export async function handleDeleteHosting(c: Context<AppType>): Promise<Response> {
   const name = c.req.param('name');
@@ -38,16 +27,15 @@ export async function handleDeleteHosting(c: Context<AppType>): Promise<Response
     );
   }
 
-  // Delete storage files
-  const storage = c.get('storage');
-  await deleteStoragePrefix(storage, `sites/${name}/`);
-
   // Delete GitHub record file (triggers CI -> PowerDNS -> HE)
   const githubToken = await Github.createTokenforGitHubApp(
     c.env.GITHUB_APP_SECRET,
     c.env.GITHUB_APP_CLIENT_ID,
     c.env.GITHUB_APP_INSTALLATION_ID
   );
+
+  await deleteVendorRecordsOf(db, existingSubdomain.name, githubToken);
+  await deleteSiteFiles(c.get('storage'), existingSubdomain.name);
 
   const githubContent = await Github.getDomainDeterminationContent(name, githubToken);
   if (githubContent) {
