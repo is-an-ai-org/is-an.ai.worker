@@ -1,4 +1,4 @@
-import { blackListedSubdomains } from './blacklist';
+import { isReservedSubdomain } from './blacklist';
 import { isVendorSubdomain, getBaseSubdomain, getVendorName } from './vendor';
 
 export interface SubdomainValidationResult {
@@ -32,7 +32,10 @@ export const validateSubdomainName = (subdomainName: string): SubdomainValidatio
       };
     }
 
-    const baseValidation = validateBaseSubdomainName(baseSubdomain);
+    // Reserved base names are not rejected here: creating a vendor record
+    // requires owning the base subdomain, which the create handler checks.
+    // Owners of names registered before the reserved list keep this ability.
+    const baseValidation = validateBaseSubdomainName(baseSubdomain, { checkReserved: false });
     if (!baseValidation.isValid) {
       return {
         isValid: false,
@@ -55,7 +58,8 @@ export const validateSubdomainName = (subdomainName: string): SubdomainValidatio
 };
 
 const validateBaseSubdomainName = (
-  name: string
+  name: string,
+  { checkReserved = true }: { checkReserved?: boolean } = {}
 ): {
   isValid: boolean;
   error?: string;
@@ -101,7 +105,7 @@ const validateBaseSubdomainName = (
     }
   }
 
-  if (blackListedSubdomains.includes(name)) {
+  if (checkReserved && isReservedSubdomain(name)) {
     return { isValid: false, error: 'Subdomain name is blacklisted' };
   }
 

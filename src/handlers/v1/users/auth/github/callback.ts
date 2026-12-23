@@ -3,7 +3,8 @@ import { AppError, ErrorCode } from '@utils/error';
 import { generateToken } from '@utils/jwt';
 import { nanoid } from 'nanoid';
 import { AppType } from '@/binding';
-import { setCookie } from 'hono/cookie';
+import { deleteCookie, getCookie } from 'hono/cookie';
+import { OAUTH_COOKIE_PATH, OAUTH_STATE_COOKIE } from './login';
 
 // GitHub API response types
 interface GitHubUserResponse {
@@ -79,6 +80,12 @@ export async function handleGitHubCallback(c: Context<AppType>): Promise<Respons
   try {
     const code = c.req.query('code');
     const state = c.req.query('state');
+    const cookieState = getCookie(c, OAUTH_STATE_COOKIE);
+    deleteCookie(c, OAUTH_STATE_COOKIE, { path: OAUTH_COOKIE_PATH, secure: true });
+
+    if (!code || !state || !cookieState || cookieState !== state) {
+      throw new AppError(400, ErrorCode.INVALID_STATE, 'Invalid state parameter');
+    }
 
     const stateStore = c.get('stateStore');
 
@@ -88,11 +95,10 @@ export async function handleGitHubCallback(c: Context<AppType>): Promise<Respons
       throw new AppError(400, ErrorCode.INVALID_STATE, 'Invalid state parameter');
     }
 
-    const { clientType } = JSON.parse(storedData);
-
-    if (!code || !state) {
-      throw new AppError(400, ErrorCode.INVALID_STATE, 'Invalid state parameter');
-    }
+    const { clientType, nonce } = JSON.parse(storedData) as {
+      clientType?: string;
+      nonce?: string;
+    };
 
     // Delete from state store after use
     await stateStore.delete(`oauth_state:${state}`);
@@ -142,20 +148,6 @@ export async function handleGitHubCallback(c: Context<AppType>): Promise<Respons
       jwtExpiresIn
     );
 
-    // 5. Clear state and client-type cookies
-    setCookie(c, 'github_oauth_state', '', {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'Lax',
-      maxAge: 0,
-    });
-    setCookie(c, 'github_client_type', '', {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'Lax',
-      maxAge: 0,
-    });
-
     const userData = {
       id: userId,
       name: userName,
@@ -165,9 +157,13 @@ export async function handleGitHubCallback(c: Context<AppType>): Promise<Respons
       return c.redirect(`bifrost://auth/callback?token=${token}`);
     }
 
-    return c.redirect(
-      `${c.env.FRONTEND_URL}/auth/callback?token=${token}&user=${encodeURIComponent(JSON.stringify(userData))}`
-    );
+    // Hand the token over in the fragment, not the query: a fragment is never
+    // sent to a server, so the token stays out of access logs and Referer.
+    const fragment = new URLSearchParams({ token, user: JSON.stringify(userData) });
+    if (nonce) {
+      fragment.set('nonce', nonce);
+    }
+    return c.redirect(`${c.env.FRONTEND_URL}/auth/callback#${fragment.toString()}`);
   } catch (error) {
     console.error('GitHub callback error:', error);
     if (error instanceof AppError) {

@@ -4,8 +4,9 @@ import { nanoid } from 'nanoid';
 import { AppError, ErrorCode } from '@utils/error';
 import { validateSubdomainName } from '@/utils/subdomain';
 import { Github } from '@/utils/github/github';
+import { getGithubAppToken } from '@/utils/github/app-token';
+import { deleteStoragePrefix, prepareNameForNewOwner } from '@/utils/subdomain-lifecycle';
 import { GithubSubDomain, Record as DNSRecord } from '@/utils/github/github.dto';
-import type { IObjectStorage } from '@/adapters/types';
 import { assertSubdomainLimit } from '@/utils/subdomain-limit';
 
 const HOSTING_WORKER_DOMAIN = 'd2t4ubtfjuejkc.cloudfront.net';
@@ -44,17 +45,6 @@ interface DeployResult {
   url: string;
   fileCount: number;
   totalSize: number;
-}
-
-async function deleteStoragePrefix(storage: IObjectStorage, prefix: string): Promise<void> {
-  let cursor: string | undefined;
-  do {
-    const listed = await storage.list({ prefix, cursor });
-    if (listed.objects.length > 0) {
-      await Promise.all(listed.objects.map((obj) => storage.delete(obj.key)));
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
 }
 
 export async function handleCreateHosting(c: Context<AppType>): Promise<Response> {
@@ -155,6 +145,10 @@ async function deployHosting(c: Context<AppType>, isUpdate: boolean): Promise<Re
     const userDomains = await db.findSubdomainsByOwner(user.userId);
     const regularDomains = userDomains.filter((d) => !d.name.startsWith('_'));
     await assertSubdomainLimit(db, user.userId, regularDomains.length);
+
+    // Before uploading anything: a name the records repo still publishes would
+    // serve these files right away, even though the create below then fails.
+    await prepareNameForNewOwner(db, c.get('storage'), name, await getGithubAppToken(c.env));
   }
 
   const storage = c.get('storage');
