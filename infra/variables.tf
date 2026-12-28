@@ -54,3 +54,8 @@ variable "admin_api_key" {
   type      = string
   sensitive = true
 }
+
+variable "account_tier_admin_key" {
+  type      = string
+  sensitive = true
+}

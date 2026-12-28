@@ -8,10 +8,9 @@ terraform {
     }
   }
 
-  # TODO: migrate to S3 backend once credentials are sorted
-  # backend "s3" {
-  #   bucket = "is-an-ai-terraform-state"
-  #   key    = "infra/terraform.tfstate"
-  #   region = "ap-northeast-2"
-  # }
+  backend "s3" {
+    bucket = "is-an-ai-terraform-state"
+    key    = "infra/terraform.tfstate"
+    region = "ap-northeast-2"
+  }
 }

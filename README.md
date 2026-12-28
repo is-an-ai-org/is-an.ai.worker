@@ -39,13 +39,28 @@ variables, Secrets Manager, Lambda@Edge versions, or CloudFront associations.
 
 Account tiers are stored on items in the existing DynamoDB users table. Before
 replacing a deployment that grants an account a higher limit in code, set that
-account's tier to `pro` on its existing DynamoDB item. Add a dedicated
-`ACCOUNT_TIER_ADMIN_KEY` to the API Lambda's Secrets Manager JSON before using
-the [account tier API](API.md#account-tier-api).
+account's tier to `pro` on its existing DynamoDB item. The
+[account tier API](API.md#account-tier-api) uses its own key,
+`account_tier_admin_key` in Terraform.
 
-Infrastructure is defined in `infra/`. Before applying infrastructure changes,
-use the existing Terraform state and review the plan. Creating a new empty state
-does not adopt the running resources.
+Infrastructure is defined in `infra/`, and its Terraform state is in the private
+S3 bucket `is-an-ai-terraform-state`. Use credentials for that account:
+
+```sh
+eval "$(aws configure export-credentials --format env)"
+npm run build
+cd infra
+terraform init
+terraform plan
+```
+
+`terraform.tfvars` is not in Git. Its values are in the API Lambda's environment
+variables and the `is-an-ai/app-secrets` secret. Do not start from an empty
+state; it does not adopt the running resources.
+
+A full apply also uploads the Lambda packages in `dist/`, including the
+Lambda@Edge functions that serve every site. Use `-target` for a change that
+should not deploy them.
 
 GitHub organization settings belong in the API Lambda environment. GitHub App
 credentials and JWT keys must belong to the current deployment. See
