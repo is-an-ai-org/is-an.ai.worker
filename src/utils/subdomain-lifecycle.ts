@@ -71,8 +71,7 @@ export const deleteStoragePrefix = async (
 };
 
 /**
- * Delete the hosted site files of `name`. Uploads use the name as given, and
- * the edge serves the lowercase host, so both prefixes are cleared.
+ * Legacy uploads may still use the original casing of the subdomain.
  */
 export const deleteSiteFiles = async (storage: IObjectStorage, name: string): Promise<void> => {
   for (const prefix of new Set([`sites/${name}/`, `sites/${name.toLowerCase()}/`])) {

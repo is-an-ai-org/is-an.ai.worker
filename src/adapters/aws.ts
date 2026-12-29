@@ -11,6 +11,7 @@ import {
 import {
   S3Client,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   DeleteObjectCommand,
   ListObjectsV2Command,
@@ -23,6 +24,7 @@ import type {
   AccountTier,
   User,
   Subdomain,
+  HostingStats,
   ObjectBody,
   ListResult,
 } from './types';
@@ -118,7 +120,7 @@ export class DynamoDatabase implements IDatabase {
 
   async findSubdomainById(id: string): Promise<Subdomain | undefined> {
     const result = await this.client.send(
-      new GetCommand({ TableName: this.subdomainsTable, Key: { id } })
+      new GetCommand({ TableName: this.subdomainsTable, Key: { id }, ConsistentRead: true })
     );
     return result.Item as Subdomain | undefined;
   }
@@ -158,6 +160,22 @@ export class DynamoDatabase implements IDatabase {
     };
     await this.client.send(new PutCommand({ TableName: this.subdomainsTable, Item: item }));
     return item;
+  }
+
+  async saveHostingStats(id: string, ownerId: string, stats: HostingStats): Promise<void> {
+    await this.client.send(
+      new UpdateCommand({
+        TableName: this.subdomainsTable,
+        Key: { id },
+        ConditionExpression: 'ownerId = :owner',
+        UpdateExpression: 'SET hostingStats = :stats, updatedAt = :now',
+        ExpressionAttributeValues: {
+          ':owner': ownerId,
+          ':stats': stats,
+          ':now': new Date().toISOString(),
+        },
+      })
+    );
   }
 
   async updateSubdomain(
@@ -328,6 +346,15 @@ export class S3ObjectStorage implements IObjectStorage {
       })),
       truncated: result.IsTruncated || false,
       cursor: result.NextContinuationToken,
+    };
+  }
+
+  async getDownload(key: string, expiresIn: number) {
+    const object = { Bucket: this.bucket, Key: key };
+    const metadata = await this.client.send(new HeadObjectCommand(object));
+    return {
+      contentType: metadata.ContentType ?? 'application/octet-stream',
+      url: await getSignedUrl(this.client, new GetObjectCommand(object), { expiresIn }),
     };
   }
 

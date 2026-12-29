@@ -34,6 +34,31 @@ GET /v1/user/auth/jwks
 }
 ```
 
+## Hosting API
+
+Use the site owner's Bearer JWT for all hosting requests.
+
+`POST /v3/hosting/:name/confirm` and direct multipart deployments store the number of objects and total bytes under `sites/<lowercase name>/` in DynamoDB. Both `GET /v3/hosting/my` and `GET /v3/hosting/:name` return these values as `fileCount` and `totalSize`. Sites without saved totals are measured from S3 on read. Objects left from earlier deployments count while they remain in S3.
+
+### Import site files
+
+```http
+GET /v3/hosting/:name/files
+Authorization: Bearer <jwt>
+```
+
+```json
+{
+  "files": [
+    { "path": "index.html", "size": 5, "contentType": "text/html", "url": "https://..." }
+  ]
+}
+```
+
+The path is relative to the site root. Size is in bytes. An empty site returns `{"files":[]}`. Missing credentials return 401, another owner's site returns 403, and a missing site returns 404.
+
+Fetch each signed GET URL directly from the browser without the API token. URLs expire after five minutes. Do not log or persist them. Request a new list if they expire.
+
 ## Account tier API
 
 Account tiers determine the number of subdomains an account can register. `free` allows 5 and `pro` allows 50. Existing accounts without a stored tier are treated as `free`.
