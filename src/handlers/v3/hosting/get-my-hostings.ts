@@ -1,3 +1,4 @@
+import { hostingStatus } from '@/utils/hosting';
 import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { AppError, ErrorCode } from '@utils/error';
@@ -16,13 +17,7 @@ export async function handleGetMyHostings(c: Context<AppType>): Promise<Response
 
   const hostingSubs = userSubdomains.filter((sub) => sub.record.includes(HOSTING_WORKER_DOMAIN));
 
-  const results = hostingSubs.map((sub) => ({
-    subdomain: sub.name,
-    url: `https://${sub.name}.is-an.ai`,
-    fileCount: 0,
-    totalSize: 0,
-    lastDeployedAt: sub.updatedAt,
-  }));
+  const results = await Promise.all(hostingSubs.map((sub) => hostingStatus(c.get('storage'), sub)));
 
   return c.json(results);
 }

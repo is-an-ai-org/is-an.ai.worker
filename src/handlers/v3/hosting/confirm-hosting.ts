@@ -1,3 +1,4 @@
+import { measureSite } from '@/utils/hosting';
 import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { nanoid } from 'nanoid';
@@ -9,10 +10,6 @@ import { assertNotPublishedInRepo, deleteVendorRecordsOf } from '@/utils/subdoma
 import { assertSubdomainLimit } from '@/utils/subdomain-limit';
 
 const HOSTING_WORKER_DOMAIN = 'd2t4ubtfjuejkc.cloudfront.net';
-
-interface ConfirmRequest {
-  files: { path: string; size: number }[];
-}
 
 export async function handleConfirmHosting(c: Context<AppType>): Promise<Response> {
   const name = c.req.param('name');
@@ -27,9 +24,6 @@ export async function handleConfirmHosting(c: Context<AppType>): Promise<Respons
     throw new AppError(400, ErrorCode.INVALID_SUBDOMAIN_NAME, 'Subdomain name is required');
   }
 
-  const body: ConfirmRequest = await c.req.json();
-  const totalSize = body.files?.reduce((sum, f) => sum + (f.size || 0), 0) || 0;
-
   const existingSubdomain = await db.findSubdomainByName(name);
   const isUpdate = !!existingSubdomain;
 
@@ -41,7 +35,6 @@ export async function handleConfirmHosting(c: Context<AppType>): Promise<Respons
         "You don't have permission to update this hosting"
       );
     }
-    await db.updateSubdomain(name, {});
   } else {
     // confirm can be called without prepare, so it validates the name itself.
     const validationResult = validateSubdomainName(name);
@@ -59,7 +52,12 @@ export async function handleConfirmHosting(c: Context<AppType>): Promise<Respons
     const userDomains = await db.findSubdomainsByOwner(user.userId);
     const regularDomains = userDomains.filter((d) => !d.name.startsWith('_'));
     await assertSubdomainLimit(db, user.userId, regularDomains.length);
+  }
 
+  const hostingStats = await measureSite(c.get('storage'), name);
+  if (existingSubdomain) {
+    await db.saveHostingStats(existingSubdomain.id, user.userId, hostingStats);
+  } else {
     const cnameRecord: DNSRecord[] = [{ type: 'CNAME' as const, value: HOSTING_WORKER_DOMAIN }];
 
     const githubToken = await Github.createTokenforGitHubApp(
@@ -90,6 +88,7 @@ export async function handleConfirmHosting(c: Context<AppType>): Promise<Respons
       description: 'Static site hosting',
       record: JSON.stringify(cnameRecord),
       ownerId: user.userId,
+      hostingStats,
     });
   }
 
@@ -97,8 +96,7 @@ export async function handleConfirmHosting(c: Context<AppType>): Promise<Respons
     {
       subdomain: name,
       url: `https://${name}.is-an.ai`,
-      fileCount: body.files?.length || 0,
-      totalSize,
+      ...hostingStats,
     },
     isUpdate ? 200 : 201
   );

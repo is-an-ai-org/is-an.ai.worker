@@ -1,3 +1,4 @@
+import { sitePrefix, measureSite } from '@/utils/hosting';
 import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { nanoid } from 'nanoid';
@@ -152,7 +153,7 @@ async function deployHosting(c: Context<AppType>, isUpdate: boolean): Promise<Re
   }
 
   const storage = c.get('storage');
-  const prefix = `sites/${name}/`;
+  const prefix = sitePrefix(name);
 
   // Clean up old files
   await deleteStoragePrefix(storage, prefix);
@@ -166,9 +167,10 @@ async function deployHosting(c: Context<AppType>, isUpdate: boolean): Promise<Re
     )
   );
 
+  const hostingStats = await measureSite(storage, name);
   const cnameRecord: DNSRecord[] = [{ type: 'CNAME' as const, value: HOSTING_WORKER_DOMAIN }];
 
-  if (!isUpdate) {
+  if (!existingSubdomain) {
     // Create GitHub record file (triggers CI -> PowerDNS -> HE zone transfer)
     const githubToken = await Github.createTokenforGitHubApp(
       c.env.GITHUB_APP_SECRET,
@@ -193,16 +195,16 @@ async function deployHosting(c: Context<AppType>, isUpdate: boolean): Promise<Re
       description: 'Static site hosting',
       record: JSON.stringify(cnameRecord),
       ownerId: user.userId,
+      hostingStats,
     });
   } else {
-    await db.updateSubdomain(name, {});
+    await db.saveHostingStats(existingSubdomain.id, user.userId, hostingStats);
   }
 
   const result: DeployResult = {
     subdomain: name,
     url: `https://${name}.is-an.ai`,
-    fileCount: files.length,
-    totalSize,
+    ...hostingStats,
   };
 
   return c.json(result, isUpdate ? 200 : 201);

@@ -115,10 +115,23 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
     if (command.constructor.name === 'GetCommand' && input.TableName === 'test-state') {
       return { Item: authStates.get(input.Key.stateKey) };
     }
+    if (command.constructor.name === 'GetCommand' && input.TableName === 'test-domains') {
+      assert.equal(input.ConsistentRead, true);
+      return { Item: [...domains.values()].find(({ id }) => id === input.Key.id) };
+    }
     if (command.constructor.name === 'GetCommand') {
       assert.equal(input.TableName, 'test-users');
       assert.equal(input.ConsistentRead, true);
       return { Item: accounts.find(({ id }) => id === input.Key.id) };
+    }
+    if (command.constructor.name === 'UpdateCommand' && input.TableName === 'test-domains') {
+      const site = [...domains.values()].find(({ id }) => id === input.Key.id);
+      assert.equal(input.ConditionExpression, 'ownerId = :owner');
+      assert.equal(site.ownerId, input.ExpressionAttributeValues[':owner']);
+      assert.equal(input.UpdateExpression, 'SET hostingStats = :stats, updatedAt = :now');
+      site.hostingStats = input.ExpressionAttributeValues[':stats'];
+      site.updatedAt = input.ExpressionAttributeValues[':now'];
+      return {};
     }
     if (command.constructor.name === 'UpdateCommand') {
       assert.equal(input.TableName, 'test-users');
@@ -155,16 +168,27 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
   // Record files that exist in the records repo but not in the database.
   const repoOnly = new Set();
   const siteObjects = new Set();
+  const siteLists = [];
+  let pageSize = 1000;
   const originalS3Send = S3Client.prototype.send;
   t.mock.method(S3Client.prototype, 'send', async function (command) {
     const input = command.input;
     if (command.constructor.name === 'ListObjectsV2Command') {
+      siteLists.push(input.Prefix);
+      const keys = [...siteObjects].filter((key) => key.startsWith(input.Prefix));
+      const start = Number(input.ContinuationToken ?? 0);
+      const end = start + pageSize;
       return {
-        Contents: [...siteObjects]
-          .filter((key) => key.startsWith(input.Prefix))
-          .map((Key) => ({ Key, Size: 1 })),
-        IsTruncated: false,
+        Contents: keys
+          .slice(start, end)
+          .map((Key) => ({ Key, Size: Key.endsWith('.html') ? 5 : 2 })),
+        IsTruncated: end < keys.length,
+        NextContinuationToken: end < keys.length ? String(end) : undefined,
       };
+    }
+    if (command.constructor.name === 'HeadObjectCommand') {
+      assert.ok(siteObjects.has(input.Key));
+      return { ContentType: input.Key.endsWith('.html') ? 'text/html' : 'image/webp' };
     }
     if (command.constructor.name === 'DeleteObjectCommand') {
       siteObjects.delete(input.Key);
@@ -293,6 +317,7 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
   assert.equal(upload.hostname, 'test-sites.s3.ap-northeast-2.amazonaws.com');
   assert.equal(upload.pathname, '/sites/new-site/index.html');
   assert.ok(upload.searchParams.has('X-Amz-Signature'));
+  siteObjects.add('sites/new-site/index.html');
   const confirmed = await handler(
     event('/v3/hosting/new-site/confirm', 'POST', { files }, headers),
     {}
@@ -304,6 +329,72 @@ test('AWS Lambda entry point, organization settings, database, and S3 upload flo
   assert.equal(record.record[0].value, 'd2t4ubtfjuejkc.cloudfront.net');
   assert.ok(domains.has('new-site'));
   assert.equal(secretReads, 1);
+
+  const getHosting = (path) => handler(event('/v3/hosting/' + path, 'GET', undefined, headers), {});
+  await t.test('confirm saves S3 totals and both hosting reads support older sites', async () => {
+    const site = domains.get('new-site');
+    assert.deepEqual(site.hostingStats, { fileCount: 1, totalSize: 5 });
+    siteObjects.add('sites/new-site/images/photo 1.webp');
+    pageSize = 1;
+    const updated = await handler(
+      event('/v3/hosting/new-site/confirm', 'POST', { files }, headers),
+      {}
+    );
+    assert.equal(updated.statusCode, 200);
+    const expected = { fileCount: 2, totalSize: 7 };
+    assert.deepEqual(site.hostingStats, expected);
+    const checkTotals = async () => {
+      const [listed] = JSON.parse((await getHosting('my')).body);
+      const detail = JSON.parse((await getHosting('NEW-SITE')).body);
+      assert.deepEqual(listed, detail);
+      assert.equal(listed.fileCount, expected.fileCount);
+      assert.equal(listed.totalSize, expected.totalSize);
+    };
+    const before = siteLists.length;
+    await checkTotals();
+    assert.equal(siteLists.length, before);
+    delete site.hostingStats;
+    await checkTotals();
+    assert.equal(siteLists.length, before + 4);
+    pageSize = 1000;
+  });
+
+  await t.test('only the current owner may request download links', async () => {
+    const before = siteLists.length;
+    assert.equal((await handler(event('/v3/hosting/new-site/files'), {})).statusCode, 401);
+    assert.equal((await getHosting('missing/files')).statusCode, 404);
+    const site = domains.get('new-site');
+    site.ownerId = 'second-user';
+    assert.equal((await getHosting('new-site/files')).statusCode, 403);
+    site.ownerId = 'test-user';
+    assert.equal(siteLists.length, before);
+  });
+
+  await t.test('download links preserve relative paths and cover every S3 page', async () => {
+    pageSize = 1;
+    siteObjects.add('sites/new-site-other/index.html');
+    const response = await getHosting('NEW-site/files');
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['cache-control'], 'private, no-store');
+    const { files: downloads } = JSON.parse(response.body);
+    assert.deepEqual(
+      downloads.map(({ path, size, contentType }) => ({ path, size, contentType })),
+      [
+        { path: 'index.html', size: 5, contentType: 'text/html' },
+        { path: 'images/photo 1.webp', size: 2, contentType: 'image/webp' },
+      ]
+    );
+    for (const file of downloads) {
+      const url = new URL(file.url);
+      assert.equal(url.hostname, 'test-sites.s3.ap-northeast-2.amazonaws.com');
+      assert.equal(decodeURIComponent(url.pathname), '/sites/new-site/' + file.path);
+      assert.equal(url.searchParams.get('X-Amz-Expires'), '300');
+      assert.ok(url.searchParams.has('X-Amz-Signature'));
+    }
+    assert.deepEqual(JSON.parse((await getHosting('existing-site/files')).body), { files: [] });
+    siteObjects.delete('sites/new-site-other/index.html');
+    pageSize = 1000;
+  });
 
   await t.test('OAuth callbacks only complete in the browser that started them', async () => {
     const login = await handler(

@@ -1,3 +1,4 @@
+import { sitePrefix } from '@/utils/hosting';
 import { Context } from 'hono';
 import { AppType } from '@/binding';
 import { AppError, ErrorCode } from '@utils/error';
@@ -105,7 +106,7 @@ export async function handlePrepareHosting(c: Context<AppType>): Promise<Respons
   }
 
   const storage = c.get('storage');
-  const prefix = `sites/${name}/`;
+  const prefix = sitePrefix(name);
 
   const uploadUrls = await Promise.all(
     body.files.map(async (file) => ({

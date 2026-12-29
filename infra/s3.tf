@@ -11,14 +11,13 @@ resource "aws_s3_bucket_public_access_block" "sites" {
   restrict_public_buckets = true
 }
 
-# The dashboard PUTs site files from the browser to the presigned URLs returned
-# by /v3/hosting/:name/prepare. Without this rule S3 rejects the preflight.
+# The dashboard uploads files and imports existing sites through presigned URLs.
 resource "aws_s3_bucket_cors_configuration" "sites" {
   bucket = aws_s3_bucket.sites.id
 
   cors_rule {
     allowed_origins = ["https://${var.domain}"]
-    allowed_methods = ["PUT"]
+    allowed_methods = ["PUT", "GET"]
     allowed_headers = ["content-type"]
   }
 }

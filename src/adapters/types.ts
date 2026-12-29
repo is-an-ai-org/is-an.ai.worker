@@ -15,7 +15,13 @@ export interface User {
   updatedAt: string;
 }
 
+export interface HostingStats {
+  fileCount: number;
+  totalSize: number;
+}
+
 export interface Subdomain {
+  hostingStats?: HostingStats;
   id: string;
   name: string;
   description: string;
@@ -39,6 +45,7 @@ export interface IDatabase {
   findSubdomainByName(name: string): Promise<Subdomain | undefined>;
   findSubdomainsByOwner(ownerId: string): Promise<Subdomain[]>;
   createSubdomain(sub: Omit<Subdomain, 'createdAt' | 'updatedAt'>): Promise<Subdomain>;
+  saveHostingStats(id: string, ownerId: string, stats: HostingStats): Promise<void>;
   updateSubdomain(
     name: string,
     data: Partial<Pick<Subdomain, 'description' | 'record'>>
@@ -86,5 +93,6 @@ export interface IObjectStorage {
   ): Promise<void>;
   delete(key: string): Promise<void>;
   list(options: { prefix: string; cursor?: string }): Promise<ListResult>;
+  getDownload(key: string, expiresIn: number): Promise<{ contentType: string; url: string }>;
   getPresignedUploadUrl(key: string, contentType: string, expiresIn?: number): Promise<string>;
 }
